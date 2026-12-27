@@ -1081,6 +1081,12 @@ enum cf_page_request cf_page_update(void)
         }
         refresh = 1;
     }
+    /* The final draw closed frame I/O. A pending exit blocks all new
+     * paints. Keep the index for retries and playback confirmation. */
+    if (session.pending_pop) {
+        s_ntxt.tile4444 = NULL;
+        cf_release_art_buffer();
+    }
     if (refresh || session.pending_pop)
         refresh_transport_and_playing(now);
     return cf_return_path(&session.return_path, s_ui.playing.pid, session.pending_pop);

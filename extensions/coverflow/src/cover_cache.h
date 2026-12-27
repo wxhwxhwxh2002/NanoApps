@@ -22,13 +22,16 @@ static int cf_cover_find_slot(const cf_gl_bank_t *bank, int album)
 /* The host test substitutes only this final texture upload. */
 static void upload_tex(GLuint, int, int, GLenum, GLenum, const void *);
 
-/* Fetch at most one visible miss. During a fast flick, defer the read and
- * texture upload. The selected album still needs its art during a flip. */
+/* Fetch at most one visible miss. Defer reads during active fast drags. The selected album still needs its art during a flip. */
 static void cf_cover_cache_step(cf_gl_bank_t *bank, const int *visible_ids, int count,
                                 const CFState *flow, const CFWindowPopup *popup)
 {
     float vabs = flow->velocity < 0.f ? -flow->velocity : flow->velocity;
-    if (vabs > 5.0f && popup->phase == CFP_CLOSED)
+    /* A stationary finger retains its last drag velocity until lift.
+     * Match cf_touch's release cutoff without changing swipe physics. */
+    int paused = flow->pressed && flow->axis == 1 &&
+                 flow->last_t - flow->last_motion_t > .08f;
+    if (vabs > 5.0f && !paused && popup->phase == CFP_CLOSED)
         return;
 
     uint32_t acnt = cf_dyn_album_count();

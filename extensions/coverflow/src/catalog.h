@@ -453,15 +453,20 @@ static void cf_cat_destroy(cf_dyn_catalog_t *cat)
     cf_mem_free(cat, (uint32_t)sizeof(*cat));
 }
 
+static inline void cf_release_art_buffer(void)
+{
+    cf_mem_free(s_art_allocation, CF_ART_ALLOC_BYTES);
+    s_art_allocation = NULL;
+    s_art_scratch = NULL;
+}
+
 static inline void cf_dyn_free_catalog(void)
 {
     if (s_dyn.cat) {
         cf_cat_destroy(s_dyn.cat);
         s_dyn.cat = (cf_dyn_catalog_t *)0;
     }
-    cf_mem_free(s_art_allocation, CF_ART_ALLOC_BYTES);
-    s_art_allocation = NULL;
-    s_art_scratch = NULL;
+    cf_release_art_buffer();
     s_dyn.metrics.live_catalog_bytes = 0u;
     s_dyn.scanned = 0u;
     s_dyn.playing_cache_gen = 0u;
