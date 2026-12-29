@@ -1150,11 +1150,28 @@ static int cf_stage_push_album(cf_dyn_catalog_t *stage, uint32_t album_key,
     return 1;
 }
 
+/* A page-owned index is destroyed on exit. Verify that its private Music
+ * query can still be opened after the scan, without reading any tracks. */
+static int cf_postscan_query_ready(void)
+{
+#ifdef CF_HOST_TEST
+    uint32_t digest, albums;
+    return cf_host_live_digest(&digest, &albums);
+#else
+    void *mp = ((cf_get_void_t)CF_THUMB(CF_ADDR_MP_GET))();
+    void *lib = cf_open_music_query(mp);
+    if (!lib) return 0;
+    uint32_t *lvt = *(uint32_t **)lib;
+    ((cf_void_p_t)(uintptr_t)lvt[CF_LIB_VT_DTOR_DEL / 4u])(lib);
+    return 1;
+#endif
+}
+
 /* ---- Atomic Lightweight Album Index Scanner ----
  * Scans ONLY album metadata (Track 0 per album, 0 full-library track list!)
  * into a heap-staged cf_dyn_catalog_t, then swaps s_dyn.cat atomically.
  * Returns 1 if a new generation was published, 0 if aborted (last-good kept). */
-static int cf_dyn_scan_library(void)
+static int cf_dyn_scan_library(int one_session)
 {
     if (!cf_fs_is_dir("/iPod_Control")) {
         s_dyn.failed_scans++;
@@ -1270,10 +1287,13 @@ static int cf_dyn_scan_library(void)
 
     cf_cat_shrink_to_fit(stage);
 
-    /* Compute post-scan fingerprints before committing atomically */
-    uint32_t fhash = cf_dyn_files_fingerprint(stage);
+    /* Zero is never a valid file fingerprint. A future in-place refresh
+     * therefore rescans instead of treating an unsampled index as current. */
+    uint32_t fhash = one_session ? 0u : cf_dyn_files_fingerprint(stage);
+    int files_ok = one_session ? cf_fs_is_dir("/iPod_Control") : fhash != 0u;
     uint32_t ldig = 0, lacnt = raw_acnt;
-    if (!cf_dyn_live_digest(&ldig, &lacnt) || fhash == 0u) {
+    int live_ok = one_session ? cf_postscan_query_ready() : cf_dyn_live_digest(&ldig, &lacnt);
+    if (!live_ok || !files_ok) {
         cf_cat_destroy(stage);
         if (saved_peak > s_dyn.metrics.peak_heap_bytes)
             s_dyn.metrics.peak_heap_bytes = saved_peak;
@@ -1311,7 +1331,7 @@ static inline void cf_dyn_request_refresh(void)   { s_dyn.manual_dirty = 1u; }
  * Check for library/artwork updates and atomically publish a new generation if
  * changed. Returns 1 ONLY if a new generation was actually published.
  */
-static int cf_dyn_check_refresh(int probe_live_lib)
+static int cf_dyn_refresh(int probe_live_lib, int one_session)
 {
     if (!s_art_allocation) {
         s_art_allocation = cf_mem_alloc(CF_ART_ALLOC_BYTES);
@@ -1320,27 +1340,32 @@ static int cf_dyn_check_refresh(int probe_live_lib)
             return 0;
         }
         s_art_scratch = (uint8_t *)(((uintptr_t)s_art_allocation + 15u) & ~(uintptr_t)15u);
-        int published = cf_dyn_scan_library();
+        int published = cf_dyn_scan_library(one_session && !s_dyn.cat);
         if (!published) cf_dyn_free_catalog();
         return published;
     }
     if (!s_dyn.scanned || !s_dyn.cat || s_dyn.usb_dirty || s_dyn.manual_dirty)
-        return cf_dyn_scan_library();
+        return cf_dyn_scan_library(0);
 
     uint32_t fhash = cf_dyn_files_fingerprint(s_dyn.cat);
     if (fhash == 0u)
         return 0; /* storage temporarily unavailable — retain last-good catalog */
     if (fhash != s_dyn.fp_files_hash)
-        return cf_dyn_scan_library();
+        return cf_dyn_scan_library(0);
 
     if (probe_live_lib) {
         uint32_t ldig = 0, lacnt = 0;
         if (!cf_dyn_live_digest(&ldig, &lacnt))
             return 0; /* library temporarily unreadable — retain last-good catalog */
         if (ldig != s_dyn.fp_live_digest || lacnt != s_dyn.fp_live_acnt)
-            return cf_dyn_scan_library();
+            return cf_dyn_scan_library(0);
     }
     return 0;
+}
+
+static inline int cf_dyn_check_refresh(int probe_live_lib)
+{
+    return cf_dyn_refresh(probe_live_lib, 0);
 }
 
 /* ---- On-Demand CFReadRows Adapter for apps/coverflow_popup/track_window.c ----

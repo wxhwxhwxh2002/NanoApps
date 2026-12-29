@@ -1041,7 +1041,7 @@ static void cf_render_frame(int w, int h, cf_gl_bank_t *bank, void *ctx, const h
 int cf_page_begin(void)
 {
     if (session.active) return 1;
-    if (!cf_dyn_check_refresh(1) || !cf_dyn_album_count()) {
+    if (!cf_dyn_refresh(1, 1) || !cf_dyn_album_count()) {
         cf_dyn_free_catalog();
         return 0;
     }

@@ -48,6 +48,7 @@ def check(build):
         cpu.mem_write(addr, struct.pack(f"<{len(words)}I", *words))
 
     calls = []
+    seen = {}
     live = set()
     heap = 0x300000
     callbacks = {addr: name[5:] for name, addr in api.items() if name.startswith("ADDR_")}
@@ -63,6 +64,7 @@ def check(build):
 
     def service(uc, addr, size, name):
         nonlocal heap
+        seen[name] = seen.get(name, 0) + 1
         a, b, c = (uc.reg_read(r) for r in (R0, R1, R2))
         result = 0
         if name == "hb_os_alloc":
@@ -73,13 +75,15 @@ def check(build):
         elif name == "hb_os_free":
             live.remove(a)
         elif name == "hb_fs_is_dir":
-            result = 1
+            result = int(not (case == "lost storage" and seen[name] == 2))
         elif name == "MP_GET":
             result = 0 if case == "no player" else PLAYER
         elif name == "LIB_FOR_MODE":
             assert a == 3
             calls.append(name)
-            result = 0 if case == "no model" else LIB
+            result = 0 if case == "no model" or (case == "lost model" and seen[name] == 2) else LIB
+            if case == "lost context" and seen[name] == 1:
+                write(PLAYER + api["MP_OFF_DBCTX"], 0)
         elif name in ("CLEAR_PRIVATE", "MEDIA_MASK", "DTOR_DEL"):
             assert a == LIB
             if name == "MEDIA_MASK":
@@ -150,20 +154,26 @@ def check(build):
         print("PASS: retired previews clear the full canvas transparently after exit")
 
     query = ["LIB_FOR_MODE", "CLEAR_PRIVATE", "MEDIA_MASK", "DTOR_DEL"]
-    for case in ("no player", "no context", "ready", "no model", "ready"):
+    for case in ("no player", "no context", "ready", "no model", "lost storage",
+                 "ready", "lost model", "ready", "lost context", "ready"):
+        seen.clear()
         calls.clear()
         write(PLAYER + api["MP_OFF_DBCTX"], 0 if case == "no context" else STRING)
         ok = run("cf_page_begin")
         assert ok == int(case == "ready"), (case, ok, calls)
         if ok:
-            # One query for the index and one for the live digest.
+            # Private index query, then one readiness check without samples.
+            assert seen["hb_fs_is_dir"] == 2 and seen["hb_fs_size"] == 1
+            assert seen.get("TRACK_GET_TITLE", 0) == 0 and seen["LIB_GET_TRACK"] == 1
             assert calls == query * 2, calls
             run("cf_page_end")
         else:
-            assert calls == (["LIB_FOR_MODE"] if case == "no model" else []), (case, calls)
+            expected = {"no model":["LIB_FOR_MODE"], "lost storage":query*2,
+                        "lost context":query, "lost model":query+["LIB_FOR_MODE"]}
+            assert calls == expected.get(case, []), (case, calls)
         assert not live, (case, live)
     check_preview()
-    print("PASS: packed Music page entry, private album scan, digest, failures and re-entry")
+    print("PASS: packed Music page entry, postscan storage, context and query failures, retries, no digest")
 
 
 if __name__ == "__main__":
